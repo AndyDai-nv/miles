@@ -187,6 +187,29 @@ class TestInitLaunchesWorkers:
 
         assert fake_ray_cluster.handles[0].options["runtime_env"] == {"env_vars": {"MILES_TEST_VAR": "7"}}
 
+    async def test_the_drivers_ray_identity_does_not_reach_the_actors_runtime_env(
+        self, fake_ray_cluster: FakeRayCluster
+    ):
+        """A spec that hands on its driver's environment must not pass the driver's raylet identity to an actor:
+        on another node RAY_RAYLET_PID names a foreign raylet and Ray kills the worker. Everything else is kept."""
+        driver_env = {
+            "RAY_JOB_ID": "01000000",
+            "RAY_RAYLET_PID": "388",
+            "RAY_OVERRIDE_NODE_ID_FOR_TESTING": "foreign-node",
+            "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1",
+            "NCCL_IB_DISABLE": "1",
+            "PATH": "/work/venv/bin:/usr/bin",
+        }
+        await _launch([_make_spec("router", env_var=driver_env)])
+
+        assert fake_ray_cluster.handles[0].options["runtime_env"] == {
+            "env_vars": {
+                "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1",
+                "NCCL_IB_DISABLE": "1",
+                "PATH": "/work/venv/bin:/usr/bin",
+            }
+        }
+
     async def test_each_phase_completes_for_all_workers_before_the_next_starts(self, fake_ray_cluster: FakeRayCluster):
         """Launching, port allocation and command start are global barriers, so every worker sees complete state."""
         await _launch([_make_spec("engine", num_cells=2, num_workers_per_cell=2), _make_spec("router")])
