@@ -22,6 +22,7 @@ from miles.backends.megatron_utils.megatron_config import MegatronConfig, get_me
 from miles.backends.sglang_utils.arguments import add_sglang_arguments, collect_eval_sglang_overrides
 from miles.backends.sglang_utils.arguments import validate_args as validate_sglang_args
 from miles.backends.torchtitan_utils.arguments import build_torchtitan_parser
+from miles.rollout.fully_async_rollout import FullyAsyncRolloutFn
 from miles.router.backend import RouterKind
 from miles.utils.args.configs.router import RouterConfig
 from miles.utils.args.trainer_utils import compute_trainer_ckpt_load_config
@@ -871,12 +872,60 @@ def test_the_flag_and_a_matching_path_agree():
     assert args.rollout_function_path == FULLY_ASYNC_ROLLOUT_PATH
 
 
+class _OtherRolloutFn:
+    """A rollout function that is not FullyAsyncRolloutFn."""
+
+
+class _FullyAsyncSubclassRolloutFn(FullyAsyncRolloutFn):
+    """A FullyAsyncRolloutFn that customizes the producer, as a recipe gating on held-out evaluation does."""
+
+
+_FULLY_ASYNC_SUBCLASS_PATH = "pkg.FullyAsyncSubclassRolloutFn"
+
+
 def test_the_flag_still_rejects_a_different_rollout_function():
     """Two different selections remain a misconfiguration."""
     args = _fully_async_candidate_args(fully_async=True, rollout_function_path="pkg.CustomRolloutFn")
 
-    with pytest.raises(AssertionError, match="pass only one"):
+    with function_registry.temporary("pkg.CustomRolloutFn", _OtherRolloutFn):
+        with pytest.raises(AssertionError, match="pass only one"):
+            _resolve_rollout_functions(args)
+
+
+def test_the_flag_accepts_a_subclass_of_the_fully_async_class_and_keeps_its_path():
+    """A subclass is still the fully async producer, so the flag keeps it instead of swapping in the base class,
+    and eval reaches the same producer it pauses."""
+    args = _fully_async_candidate_args(fully_async=True, rollout_function_path=_FULLY_ASYNC_SUBCLASS_PATH)
+
+    with function_registry.temporary(_FULLY_ASYNC_SUBCLASS_PATH, _FullyAsyncSubclassRolloutFn):
         _resolve_rollout_functions(args)
+
+    assert args.fully_async is True
+    assert args.rollout_function_path == _FULLY_ASYNC_SUBCLASS_PATH
+    assert args.eval_function_path == _FULLY_ASYNC_SUBCLASS_PATH
+
+
+def test_a_subclass_with_the_flag_enforces_the_mode_constraints():
+    """The subclass passes the flag precisely so that it gets the same checks as the base class."""
+    args = _fully_async_candidate_args(
+        fully_async=True, rollout_function_path=_FULLY_ASYNC_SUBCLASS_PATH, colocate=True, train_backend="fsdp"
+    )
+
+    with function_registry.temporary(_FULLY_ASYNC_SUBCLASS_PATH, _FullyAsyncSubclassRolloutFn):
+        with pytest.raises(AssertionError, match="FSDP updater"):
+            _resolve_rollout_functions(args)
+
+
+def test_the_flag_keeps_a_named_path_when_resolving_before_validation():
+    """The parse-time resolution registers the named class's own arguments, so it must not swap in the base."""
+    args = SimpleNamespace(rollout_function_path=_FULLY_ASYNC_SUBCLASS_PATH, eval_function_path=None, fully_async=True)
+
+    resolve_rollout_function_paths(args)
+
+    assert (args.rollout_function_path, args.eval_function_path) == (
+        _FULLY_ASYNC_SUBCLASS_PATH,
+        _FULLY_ASYNC_SUBCLASS_PATH,
+    )
 
 
 def test_an_ordinary_rollout_function_path_stays_untouched():
