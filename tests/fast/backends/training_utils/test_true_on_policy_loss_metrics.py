@@ -371,3 +371,52 @@ def test_masked_nonfinite_ppo_terms_do_not_poison_policy_loss(monkeypatch):
 
     assert torch.isfinite(loss)
     assert torch.isfinite(metrics["ppo_kl"])
+
+
+def test_train_rollout_metrics_cover_tokens_masked_by_tis(monkeypatch):
+    """TIS/RS masks change the loss reducer, not the train-rollout mismatch metrics."""
+    args = _make_args(use_rollout_logprobs=False)
+    args.use_tis = True
+    args.custom_tis_function_path = CustomFunctionConfig(path="tests.custom_tis")
+    train_log_probs = torch.tensor([0.10, -2.00], dtype=torch.float32)
+    rollout_log_probs = torch.tensor([0.10, 0.00], dtype=torch.float32)
+    batch = _make_batch(old_log_probs=train_log_probs.clone(), rollout_log_probs=rollout_log_probs)
+
+    monkeypatch.setattr(
+        loss_utils,
+        "get_parallel_state",
+        lambda: SimpleNamespace(tp=SimpleNamespace(group=None)),
+    )
+    _patch_single_rank_loss_helpers(monkeypatch)
+    monkeypatch.setattr(
+        loss_utils,
+        "get_log_probs_and_entropy",
+        lambda *args, **kwargs: {
+            "log_probs": [train_log_probs.clone()],
+            "entropy": [torch.zeros_like(train_log_probs)],
+        },
+    )
+
+    def custom_tis(**kwargs):
+        # Reject the second token, the way MIS rejects a token whose weight is outside its bounds.
+        return kwargs["pg_loss"], [torch.tensor([1.0, 0.0])], {}
+
+    monkeypatch.setattr(loss_utils, "load_function", lambda path: custom_tis)
+
+    def masked_reducer(total_lengths, response_lengths, masks, *args, **kwargs):
+        mask = torch.cat(masks)
+        return lambda tensor: (tensor.float() * mask).sum() / mask.numel()
+
+    monkeypatch.setattr(loss_utils, "get_sum_of_sample_mean", masked_reducer)
+
+    _, metrics = loss_utils.policy_loss_function(
+        args,
+        batch,
+        logits=torch.zeros((1, 3, 8), dtype=torch.float32),
+        sum_of_sample_mean=lambda tensor: tensor.float().mean(),
+    )
+
+    # Token 2: log-ratio -2, so |diff| = 2 and k3 = exp(-2) + 2 - 1.
+    torch.testing.assert_close(metrics["train_rollout_logprob_abs_diff"], torch.tensor(1.0))
+    expected_kl = (torch.exp(torch.tensor(-2.0)) + 1.0) / 2
+    torch.testing.assert_close(metrics["train_rollout_kl"], expected_kl)

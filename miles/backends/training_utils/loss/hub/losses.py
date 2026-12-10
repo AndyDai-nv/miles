@@ -229,6 +229,10 @@ def policy_loss_function(
     if args.use_opsm:
         pg_loss = pg_loss * opsm_mask
 
+    # Reducer over the original `batch["loss_masks"]`. TIS/RS below may rebuild `sum_of_sample_mean` with
+    # its modified masks; mismatch diagnostics keep using this one so they cover every valid token.
+    sum_of_sample_mean_for_mismatch_metrics = sum_of_sample_mean
+
     # Apply off-policy correction using importance sampling if enabled
     if args.get_mismatch_metrics or args.use_tis:
         # NOTE:
@@ -238,8 +242,7 @@ def policy_loss_function(
         # However, mismatch/TIS/RS metrics (e.g., "truncate_fraction") are often defined over the
         # *pre-RS* valid tokens. If we aggregate metrics with `modified_response_masks`, the rejected
         # tokens are excluded from the denominator and the metric can be artificially driven to 0.
-        # Keep a copy of the original reducer (based on `batch["loss_masks"]`) for metric aggregation.
-        sum_of_sample_mean_for_mismatch_metrics = sum_of_sample_mean
+        # The original reducer is kept above as `sum_of_sample_mean_for_mismatch_metrics`.
 
         if (x := args.custom_tis_function_path) is not None:
             tis_func = load_function(x)
@@ -347,6 +350,8 @@ def policy_loss_function(
     if rollout_old_log_probs:
         # The loss baseline may be rollout log-probs. Diagnostics must use an
         # independently scored trainer policy, even in that case.
+        # They average over every valid token, including tokens TIS/RS masked out of the loss:
+        # those carry most of the mismatch, so dropping them would hide it.
         train_scored_log_probs = (
             torch.cat(trainer_scored_log_probs, dim=0) if trainer_scored_log_probs is not None else log_probs.detach()
         )
@@ -357,7 +362,7 @@ def policy_loss_function(
             torch.nan_to_num(abs_diff, nan=0.0, posinf=0.0, neginf=0.0),
             abs_diff.new_zeros(()),
         )
-        train_rollout_logprob_abs_diff = sum_of_sample_mean(abs_diff)
+        train_rollout_logprob_abs_diff = sum_of_sample_mean_for_mismatch_metrics(abs_diff)
 
         # KL(rollout || train) at sampled tokens via Schulman k3 with per-token clamp [-10, 10]
         rollout_train_kl = compute_approx_kl(rollout_log_probs, train_scored_log_probs, kl_loss_type="low_var_kl")
@@ -366,7 +371,7 @@ def policy_loss_function(
             torch.nan_to_num(rollout_train_kl, nan=0.0, posinf=0.0, neginf=0.0),
             rollout_train_kl.new_zeros(()),
         )
-        train_rollout_kl = sum_of_sample_mean(rollout_train_kl)
+        train_rollout_kl = sum_of_sample_mean_for_mismatch_metrics(rollout_train_kl)
 
     reported_loss = {
         "loss": loss.clone().detach(),
