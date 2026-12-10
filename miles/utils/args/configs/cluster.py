@@ -127,6 +127,18 @@ class ClusterConfig(BaseConfig):
             )
         ),
     ] = False
+    placement_largest_node_first: A[
+        bool,
+        Arg(
+            help=(
+                "Order the GPUs of the Ray placement group by how many of its bundles each node holds, most "
+                "first, before the default order by node IP and then GPU id; nodes holding equally many keep "
+                "their IP order. The trainer takes the leading GPUs, so on nodes of different sizes, e.g. an "
+                "8-GPU trainer node next to a 1-GPU rollout node whose IP sorts first, its ranks stay on one "
+                "node instead of starting on the small one. Only --cluster-backend ray creates a placement group."
+            )
+        ),
+    ] = False
     offload: A[bool, Arg(help="Equivalent to --offload-train + --offload-rollout. ")] = False
     offload_train: A[
         bool | None,

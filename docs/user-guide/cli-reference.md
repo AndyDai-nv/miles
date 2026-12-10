@@ -148,6 +148,7 @@ Sections mirror the launch-script argument groups.
 | `--rollout-num-gpus` | int | derived | Ignored under `--colocate`. |
 | `--rollout-num-gpus-per-engine` | int | `1` | TP size of each SGLang engine. |
 | `--colocate` | flag | off | Share GPUs between actor and rollout. Implicitly enables `--offload-train`, `--offload-rollout`, and defaults `--sglang-cuda-graph-backend-prefill=disabled`. |
+| `--placement-largest-node-first` | flag | off | Hand out the Ray placement group's GPUs node by node, the node holding the most bundles first, then by node IP and GPU id. On nodes of different sizes this keeps the trainer, which takes the leading GPUs, on one node when a smaller node's IP sorts first. Refused under `--cluster-backend kubernetes`. |
 
 ### Model and checkpoints
 

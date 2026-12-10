@@ -10,6 +10,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 import ray
+from ray._private.ray_constants import RAY_INTERNAL_FLAGS
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from miles.utils.args.configs.scaling import ScalingConfig
@@ -402,11 +403,20 @@ class _BaseActorManager(Generic[SpecT]):
         remote_options = self._compute_remote_options()
         remote_class = ray.remote(**remote_options)(actor_class) if remote_options else ray.remote(actor_class)
 
+        # A spec may hand on its driver's whole environment (the Dynamo frontend and sidecar do), which carries
+        # the driver's Ray process identity, e.g. RAY_RAYLET_PID. On another node that names a foreign raylet,
+        # and Ray kills the worker; the destination raylet sets these itself.
+        env_vars = {
+            name: value
+            for name, value in self.spec.env_var(self.launch_context).items()
+            if name not in RAY_INTERNAL_FLAGS
+        }
+
         return remote_class.options(
             num_cpus=scheduling.num_cpus_per_worker,
             num_gpus=scheduling.num_gpus_per_worker,
             **(dict(scheduling_strategy=s) if (s := scheduling_strategy) is not None else {}),
-            runtime_env={"env_vars": self.spec.env_var(self.launch_context)},
+            runtime_env={"env_vars": env_vars},
             **(compute_ray_pin_head_options() if scheduling.pin_to_head else {}),
         ).remote(**ctor_kwargs)
 
@@ -486,6 +496,12 @@ class _CommandActorManager(_BaseActorManager[BaseCommandSpec]):
 
 @dataclass
 class _ServeActorRayCommManager(_BaseActorManager[BaseServeSpec]):
+    async def _shutdown_gracefully(self) -> None:
+        try:
+            await asyncio.wait_for(self.actor_handle.finish_tracking.remote(), timeout=_SHUTDOWN_TIMEOUT)
+        except Exception as e:
+            logger.warning(f"Tracking flush before shutdown failed ({self=}, {e})")
+
     def _compute_remote_options(self) -> dict:
         groups = self.spec.concurrency_groups
         return {} if groups is None else dict(concurrency_groups=groups)
@@ -573,6 +589,12 @@ def bootstrapped_worker_class(worker_class_path: str) -> type:
             self, *, ctor_kwargs: Callable[[WorkerCtorContext], dict[str, Any]], context: WorkerLaunchContext
         ) -> None:
             super().__init__(**ctor_kwargs(_ctor_context(context)))
+
+        def finish_tracking(self) -> None:
+            # Tracking backends are optional and owned by the worker process.
+            from miles.utils.tracking_utils.tracking import finish_tracking
+
+            finish_tracking()
 
     BootstrappedWorker.__name__ = worker_class.__name__
     BootstrappedWorker.__qualname__ = worker_class.__qualname__
