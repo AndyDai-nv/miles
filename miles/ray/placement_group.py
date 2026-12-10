@@ -2,6 +2,7 @@ import asyncio
 import logging
 import socket
 from argparse import Namespace
+from collections import Counter
 from typing import NamedTuple
 
 import ray
@@ -84,13 +85,27 @@ def sort_key(x):
     return (node_ip_parts, gpu_id)
 
 
+def _sort_bundle_infos(
+    bundle_infos: list[tuple[int, str, int]], *, largest_node_first: bool
+) -> list[tuple[int, str, int]]:
+    """Order ``(bundle index, node, gpu id)`` entries the way the run hands GPUs out: by node IP, then GPU id.
+
+    With ``largest_node_first``, nodes holding more of the bundles come first, so the leading GPUs, which the
+    trainer takes, stay on one node when a smaller node sorts first by IP. Equal nodes keep their IP order.
+    """
+    if not largest_node_first:
+        return sorted(bundle_infos, key=sort_key)
+    num_bundles_of_node = Counter(node for _, node, _ in bundle_infos)
+    return sorted(bundle_infos, key=lambda info: (-num_bundles_of_node[info[1]], sort_key(info)))
+
+
 class PlacementGroupInfo(NamedTuple):
     pg: PlacementGroup
     pg_reordered_bundle_indices: list[int]
     pg_reordered_gpu_ids: list[int]
 
 
-def _create_placement_group(num_gpus) -> PlacementGroupInfo:
+def _create_placement_group(num_gpus, *, largest_node_first: bool) -> PlacementGroupInfo:
     """Create a placement group with the specified number of GPUs."""
     if num_gpus == 0:
         return None, [], []
@@ -116,7 +131,7 @@ def _create_placement_group(num_gpus) -> PlacementGroupInfo:
         ray.kill(actor)
 
     bundle_infos = [(i, gpu_ids[i][0], gpu_ids[i][1]) for i in range(num_bundles)]
-    sorted_bundle_infos = sorted(bundle_infos, key=sort_key)
+    sorted_bundle_infos = _sort_bundle_infos(bundle_infos, largest_node_first=largest_node_first)
     pg_reordered_bundle_indices = [info[0] for info in sorted_bundle_infos]
     # Map from logical index -> physical GPU ID
     pg_reordered_gpu_ids = [gpu_ids[info[0]][1] for info in sorted_bundle_infos]
@@ -161,7 +176,9 @@ def create_placement_groups(args) -> dict[str, PlacementGroupInfo]:
     num_gpus, rollout_offset = _get_placement_group_layout(args)
 
     logger.info(f"Creating placement group with {num_gpus} GPUs...")
-    pg, actor_pg_reordered_bundle_indices, actor_pg_reordered_gpu_ids = _create_placement_group(num_gpus)
+    pg, actor_pg_reordered_bundle_indices, actor_pg_reordered_gpu_ids = _create_placement_group(
+        num_gpus, largest_node_first=args.placement_largest_node_first
+    )
 
     rollout_pg_reordered_bundle_indices = actor_pg_reordered_bundle_indices[rollout_offset:]
     rollout_pg_reordered_gpu_ids = actor_pg_reordered_gpu_ids[rollout_offset:]

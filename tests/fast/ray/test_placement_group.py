@@ -341,12 +341,14 @@ class TestCreatePlacementGroups:
         return resolve_parse_boundary_configs(Namespace(**{**parser_defaults(), **defaults}))
 
     @staticmethod
-    def _patched(monkeypatch, requested: list[int]):
+    def _patched(monkeypatch, requested: list[int], orders: list[bool] | None = None):
         from miles.ray import placement_group as placement_group_module
         from miles.ray.placement_group import PlacementGroupInfo
 
-        def _fake_create(num_gpus):
+        def _fake_create(num_gpus, *, largest_node_first: bool):
             requested.append(num_gpus)
+            if orders is not None:
+                orders.append(largest_node_first)
             return PlacementGroupInfo(
                 pg="pg-sentinel",
                 pg_reordered_bundle_indices=[(index * 3 + 1) % num_gpus for index in range(num_gpus)],
@@ -397,6 +399,18 @@ class TestCreatePlacementGroups:
         assert pgs["actor"].pg_reordered_gpu_ids == [100, 101]
         assert pgs["rollout"].pg_reordered_gpu_ids == []
         assert pgs["rollout"].pg_reordered_bundle_indices == []
+
+    @pytest.mark.parametrize("overrides, expected", [({}, False), ({"placement_largest_node_first": True}, True)])
+    def test_the_bundle_order_follows_the_placement_flag(self, monkeypatch, overrides, expected):
+        """--placement-largest-node-first is off unless set, and once set it decides the bundle order."""
+        from miles.ray.placement_group import create_placement_groups
+
+        orders: list[bool] = []
+        self._patched(monkeypatch, [], orders=orders)
+
+        create_placement_groups(self._args(**overrides))
+
+        assert orders == [expected]
 
 
 class TestUpdateWeights:

@@ -1786,6 +1786,10 @@ def miles_validate_args(args):
         assert (
             args.multi_lora_n_adapters == 0
         ), "--multi-lora-n-adapters drives RayWorkerManager, which --cluster-backend kubernetes does not use"
+        assert not args.placement_largest_node_first, (
+            "--placement-largest-node-first orders the Ray placement group, which --cluster-backend kubernetes "
+            "does not create"
+        )
         assert not args.use_output_store, (
             "--use-output-store puts the store config in engine and session server commands, which --cluster-backend "
             "kubernetes renders before it points Mooncake at the in-cluster master, with a 0.0.0.0 engine host"

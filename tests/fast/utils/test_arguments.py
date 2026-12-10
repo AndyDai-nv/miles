@@ -1174,6 +1174,20 @@ class TestClusterBackend:
         with pytest.raises(AssertionError, match="--use-output-store"):
             miles_validate_args(args)
 
+    def test_refuses_a_kubernetes_run_that_orders_the_placement_group(self):
+        """Only the Ray backend creates a placement group, so elsewhere the flag would silently do nothing."""
+        args = self._parse(["--cluster-backend", "kubernetes", "--num-rollout", "1", "--placement-largest-node-first"])
+
+        with pytest.raises(AssertionError, match="--placement-largest-node-first"):
+            miles_validate_args(args)
+
+    def test_a_ray_run_may_order_the_placement_group_by_node_size(self):
+        args = self._parse(["--cluster-backend", "ray", "--num-rollout", "1", "--placement-largest-node-first"])
+
+        miles_validate_args(args)
+
+        assert args.placement_largest_node_first is True
+
     def test_refuses_a_kubernetes_run_that_drives_multi_lora(self, tmp_path: Path, monkeypatch) -> None:
         """The multi-LoRA controller calls into RayWorkerManager, which this backend never instantiates."""
         from transformers import Qwen3Config
